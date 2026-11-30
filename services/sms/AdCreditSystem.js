@@ -7,6 +7,7 @@ import { User, AdView, CreditTransaction, AdVerification } from '../../models/in
 import logger from '../../utils/logger.js';
 import config from '../../config/env.js';
 import crypto from 'crypto';
+import { buildAdUrl, awardCredits, OPEN_STATUSES } from './adAward.js';
 
 class AdCreditSystem {
     constructor() {
@@ -18,6 +19,7 @@ class AdCreditSystem {
             NUMBER_REQUEST: config.adSystem?.creditsPerRequest || 2
         };
 
+        this.CREDITS_PER_AD = parseInt(process.env.AD_CREDITS_PER_VIEW || '2', 10) || 2;
         this.MIN_WATCH_TIME = 30000;
         this.CLAIM_COOLDOWN = 60000;
         this.MAX_CLAIMS_PER_HOUR = 10;
@@ -53,7 +55,7 @@ class AdCreditSystem {
         const verification = await AdVerification.create({
             verificationId,
             userId: String(userId),
-            credits: 2,
+            credits: this.CREDITS_PER_AD,
             status: 'PENDING',
             urlType: networkEnum
         });
@@ -64,7 +66,7 @@ class AdCreditSystem {
             verificationId,
             adUrl: this._buildAdUrl(verificationId, userId),
             network: networkEnum,
-            creditValue: 2,
+            creditValue: this.CREDITS_PER_AD,
             minWatchTime: this.MIN_WATCH_TIME
         };
     }
@@ -110,7 +112,9 @@ class AdCreditSystem {
             };
         }
 
-        const result = await this.createVerification(userId, networkType);
+        let result;
+        try { result = await this.createVerification(userId, networkType); }
+        catch (e) { logger.error('Ad generation failed', { error: e.message }); return { success: false, error: e.message, message: e.message === 'APP_URL_NOT_CONFIGURED' ? 'Ads are not configured yet (APP_URL missing).' : 'Ad unavailable. Please try again.' }; }
         this._recordAdGeneration(userId);
 
         return {
@@ -120,8 +124,12 @@ class AdCreditSystem {
     }
 
     _buildAdUrl(verificationId, userId) {
-        const baseUrl = config.baseUrl || process.env.BASE_URL || 'https://yourbot.com';
-        return `${baseUrl}/webhooks/ad/redirect?vid=${verificationId}&uid=${userId}`;
+        // Public base URL of THIS server (set APP_URL in .env). The old code read config.baseUrl, which does not exist.
+        const appUrl = config.app?.url || process.env.APP_URL || process.env.BASE_URL;
+        const url = buildAdUrl({ appUrl, verificationId, userId });
+        if (!url) throw new Error('APP_URL_NOT_CONFIGURED');
+        if (/api\.swiftsms\.com|yourbot\.com/i.test(appUrl)) logger.warn('APP_URL looks like a placeholder — ad links will not reach your server. Set APP_URL in .env', { appUrl });
+        return url;
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -244,76 +252,24 @@ class AdCreditSystem {
     }
 
     async _awardCredits(verification, requestingUserId, metadata = {}) {
+        const result = await awardCredits({
+            models: { User, AdView, AdVerification }, verification, userId: requestingUserId, metadata, log: logger
+        });
+        if (!result.success) return result;
+        this._recordClaim(requestingUserId);
         try {
-            // Atomic credit increment
-            const userAfter = await User.findOneAndUpdate(
-                { userId: requestingUserId },
-                { $inc: { adCredits: verification.credits } },
-                { new: true }
-            );
-
-            if (!userAfter) {
-                throw new Error('User not found during award');
-            }
-
-            // Persist to AdView collection
-            await AdView.create({
-                viewId: verification.verificationId,
-                userId: requestingUserId,
-                network: verification.urlType,
-                creditsEarned: verification.credits,
-                status: 'COMPLETED',
-                completedAt: new Date(),
-                watchDuration: metadata.elapsed || 0,
-                metadata: {
-                    ...metadata,
-                    source: metadata.source || 'time_based_claim'
-                }
-            });
-
-            // Update verification status
-            await this.updateVerification(verification.verificationId, {
-                status: 'COMPLETED',
-                claimedAt: new Date(),
-                watchDuration: metadata.elapsed || 0
-            });
-
-            this._recordClaim(requestingUserId);
-
             await this._logTransaction({
-                userId: requestingUserId,
-                type: 'AD_AWARD',
-                amount: verification.credits,
-                reason: metadata.source || 'claim',
+                userId: requestingUserId, type: 'AD_AWARD', amount: verification.credits, reason: metadata.source || 'claim',
                 metadata: { verificationId: verification.verificationId, network: verification.urlType }
             });
+        } catch (e) { logger.warn('Ad credit log failed (credits already awarded)', { error: e.message }); }
+        logger.info('Ad credit awarded', { userId: requestingUserId, verificationId: verification.verificationId, credits: verification.credits, watchDuration: metadata.elapsed });
+        return result;
+    }
 
-            logger.info('Ad credit awarded', {
-                userId: requestingUserId,
-                verificationId: verification.verificationId,
-                credits: verification.credits,
-                watchDuration: metadata.elapsed
-            });
-
-            return {
-                success: true,
-                creditsAdded: verification.credits,
-                totalCredits: userAfter.adCredits,
-                watchDuration: metadata.elapsed
-            };
-
-        } catch (error) {
-            logger.error('Failed to award ad credits', {
-                verificationId: verification.verificationId,
-                userId: requestingUserId,
-                error: error.message
-            });
-            return {
-                success: false,
-                error: 'AWARD_FAILED',
-                message: 'System error. Please try again.'
-            };
-        }
+    /** Most recent unfinished ad for a user — lets "Check My Credits" work even after a bot restart (no session needed). */
+    async getLatestOpenVerification(userId) {
+        return AdVerification.findOne({ userId: String(userId), status: { $in: OPEN_STATUSES } }).sort({ createdAt: -1 }).lean();
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -465,8 +421,7 @@ class AdCreditSystem {
     // ═══════════════════════════════════════════════════════════════════════
     //  RELEASE HOLD — FIXED: Refunds credits, does NOT touch freeUsedToday
     // ═══════════════════════════════════════════════════════════════════════
-
-    async releaseHold(holdId) {
+async releaseHold(holdId) {
         const hold = this.activeHolds.get(holdId);
         if (!hold) return { success: false, error: 'HOLD_NOT_FOUND' };
         if (hold.released || hold.committed) return { success: false, error: 'HOLD_ALREADY_FINALIZED' };
@@ -616,5 +571,9 @@ class AdCreditSystem {
         try { const u = new URL(url); return `${u.protocol}//${u.hostname}/...`; } catch { return 'invalid'; }
     }
 }
+
+let _shared = null;
+/** One shared instance for routes (each `new AdCreditSystem()` used to start another cleanup timer: a leak). */
+export function getAdCreditSystem() { return _shared || (_shared = new AdCreditSystem()); }
 
 export default AdCreditSystem;
