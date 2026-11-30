@@ -40,6 +40,10 @@ function validateTwilioRequest(req) {
     );
 }
 
+// Ads are ON by default; ADS_ENABLED=false turns them off: the ad endpoints answer 410 Gone instead of creating ad verifications.
+const adsEnabled = () => String(process.env.ADS_ENABLED ?? 'true').toLowerCase() !== 'false';
+const adsGuard = (req, res, next) => (adsEnabled() ? next() : res.status(410).json({ error: 'Ads are disabled' }));
+
 // Paystack payment webhook (raw body is captured globally in api/index.js)
 router.post('/payment', (req, res) => webhookController.handlePaymentWebhook(req, res));
 router.post('/paystack', (req, res) => webhookController.handlePaymentWebhook(req, res));
@@ -301,8 +305,7 @@ router.post('/telnyx',
 //  Serves HTML that loads ad network content properly so views are tracked
 // ═══════════════════════════════════════════════════════════════════════
 
-    
-router.get('/ad/redirect', async (req, res) => {
+router.get('/ad/redirect', adsGuard, async (req, res) => {
     const { vid, uid } = req.query;
     
     if (!vid || !uid) {
@@ -310,8 +313,8 @@ router.get('/ad/redirect', async (req, res) => {
     }
 
     try {
-        const { default: AdCreditSystem } = await import('../services/sms/AdCreditSystem.js');
-        const adSystem = new AdCreditSystem();
+        const { getAdCreditSystem } = await import('../services/sms/AdCreditSystem.js');
+        const adSystem = getAdCreditSystem();
         
         const result = await adSystem.recordAdStart(vid, String(uid));
         
@@ -736,12 +739,11 @@ router.get('/ad/redirect', async (req, res) => {
         res.status(500).send('Error processing ad link');
     }
 });
-
 // ═══════════════════════════════════════════════════════════════════════
 //  AD PING — Called when user opens the interstitial page
 // ═══════════════════════════════════════════════════════════════════════
 
-router.post('/ad/ping', async (req, res) => {
+router.post('/ad/ping', adsGuard, async (req, res) => {
     res.status(200).json({ status: 'ok' });
     
     const { vid, uid } = req.query;
@@ -759,15 +761,15 @@ router.post('/ad/ping', async (req, res) => {
 //  AD READY — Called when minimum watch time is satisfied
 // ═══════════════════════════════════════════════════════════════════════
 
-router.post('/ad/ready', async (req, res) => {
+router.post('/ad/ready', adsGuard, async (req, res) => {
     res.status(200).json({ status: 'ok' });
     
     const { vid, uid } = req.query;
     if (!vid || !uid) return;
     
     try {
-        const { default: AdCreditSystem } = await import('../services/sms/AdCreditSystem.js');
-        const adSystem = new AdCreditSystem();
+        const { getAdCreditSystem } = await import('../services/sms/AdCreditSystem.js');
+        const adSystem = getAdCreditSystem();
         
         await adSystem.updateVerification(vid, {
             watchSufficientAt: new Date(),
@@ -809,7 +811,7 @@ function checkPostbackRateLimit(key) {
     return true;
 }
 
-router.get('/ad/:network', async (req, res) => {
+router.get('/ad/:network', adsGuard, async (req, res) => {
     res.status(200).send('OK');
 
     const { network } = req.params;
@@ -1028,4 +1030,4 @@ router.get('/health', (req, res) => {
 });
 
 export default router;
-    
+                
