@@ -80,8 +80,19 @@ export function autoEdit() {
             if (id === undefined && cbMsg) { deferredDelete = true; return true; }
             return origDelete(id);
         };
-        if (origEditText) ctx.editMessageText = async (...a) => { const r = await origEditText(...a); consumed = true; return r; };
-        if (origEditCaption) ctx.editMessageCaption = async (...a) => { const r = await origEditCaption(...a); consumed = true; return r; };
+        // Telegram cannot editMessageText a PHOTO message (or editMessageCaption a text one). Many handlers (e.g. the ad screens)
+        // call the wrong one, which made them fail with "there is no text in the message to edit". Route to the right call.
+        if (origEditText) ctx.editMessageText = async (text, extra = {}) => {
+            if (cbMsg?.photo && typeof text === 'string') {
+                if (text.length > 1024) return ctx.reply(text, extra);
+                const r = await origEditCaption(text, extra); consumed = true; return r;
+            }
+            const r = await origEditText(text, extra); consumed = true; return r;
+        };
+        if (origEditCaption) ctx.editMessageCaption = async (caption, extra = {}) => {
+            if (cbMsg && !cbMsg.photo && typeof caption === 'string') { const r = await origEditText(caption, extra); consumed = true; return r; }
+            const r = await origEditCaption(caption, extra); consumed = true; return r;
+        };
 
         try { await next(); }
         finally {
@@ -94,3 +105,4 @@ export function autoEdit() {
     };
 }
 export default autoEdit;
+                
