@@ -11,6 +11,7 @@ import logger from '../utils/logger.js';
 import config from '../config/env.js';
 import webhookController from '../controllers/webhookController.js';
 
+import { getPublicBaseUrl } from '../utils/publicUrl.js';
 const router = express.Router();
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -19,7 +20,7 @@ const router = express.Router();
 
 function validateTwilioRequest(req) {
     const authToken = config.twilio?.authToken;
-    const webhookUrl = `${config.baseUrl}/webhooks/twilio`;
+    const webhookUrl = `${getPublicBaseUrl() || ''}/webhooks/twilio`;
     
     if (!authToken) {
         logger.warn('Twilio auth token not configured — skipping signature validation');
@@ -552,7 +553,7 @@ router.get('/ad/redirect', adsGuard, async (req, res) => {
                 minWatchMs: ${adSystem.MIN_WATCH_TIME},
                 vid: ${JSON.stringify(vid)},
                 uid: ${JSON.stringify(uid)},
-                baseUrl: ${JSON.stringify(config.baseUrl || '')},
+                baseUrl: ${JSON.stringify(getPublicBaseUrl() || '')},
                 isProfitableCPM: ${JSON.stringify(isFallback)}
             };
             
@@ -739,7 +740,7 @@ router.get('/ad/redirect', adsGuard, async (req, res) => {
         res.status(500).send('Error processing ad link');
     }
 });
-// ═══════════════════════════════════════════════════════════════════════
+                    // ═══════════════════════════════════════════════════════════════════════
 //  AD PING — Called when user opens the interstitial page
 // ═══════════════════════════════════════════════════════════════════════
 
@@ -1030,4 +1031,4 @@ router.get('/health', (req, res) => {
 });
 
 export default router;
-                
+           
