@@ -8,6 +8,7 @@ import logger from '../../utils/logger.js';
 import config from '../../config/env.js';
 import crypto from 'crypto';
 import { buildAdUrl, awardCredits, OPEN_STATUSES } from './adAward.js';
+import { getPublicBaseUrl } from '../../utils/publicUrl.js';
 
 class AdCreditSystem {
     constructor() {
@@ -114,7 +115,7 @@ class AdCreditSystem {
 
         let result;
         try { result = await this.createVerification(userId, networkType); }
-        catch (e) { logger.error('Ad generation failed', { error: e.message }); return { success: false, error: e.message, message: e.message === 'APP_URL_NOT_CONFIGURED' ? 'Ads are not configured yet (APP_URL missing).' : 'Ad unavailable. Please try again.' }; }
+        catch (e) { logger.error('Ad generation failed', { error: e.message }); return { success: false, error: e.message, message: e.message === 'APP_URL_NOT_CONFIGURED' ? 'Ads are not configured yet (BASE_URL missing).' : 'Ad unavailable. Please try again.' }; }
         this._recordAdGeneration(userId);
 
         return {
@@ -124,11 +125,10 @@ class AdCreditSystem {
     }
 
     _buildAdUrl(verificationId, userId) {
-        // Public base URL of THIS server (set APP_URL in .env). The old code read config.baseUrl, which does not exist.
-        const appUrl = config.app?.url || process.env.APP_URL || process.env.BASE_URL;
-        const url = buildAdUrl({ appUrl, verificationId, userId });
+        // Public URL of THIS server: BASE_URL (your Render URL), or APP_URL / RENDER_EXTERNAL_URL.
+        // config.app.url is NOT used: it carries a built-in placeholder default (api.swiftsms.com) that always won before.
+        const url = buildAdUrl({ appUrl: getPublicBaseUrl(), verificationId, userId });
         if (!url) throw new Error('APP_URL_NOT_CONFIGURED');
-        if (/api\.swiftsms\.com|yourbot\.com/i.test(appUrl)) logger.warn('APP_URL looks like a placeholder — ad links will not reach your server. Set APP_URL in .env', { appUrl });
         return url;
     }
 
@@ -421,7 +421,8 @@ class AdCreditSystem {
     // ═══════════════════════════════════════════════════════════════════════
     //  RELEASE HOLD — FIXED: Refunds credits, does NOT touch freeUsedToday
     // ═══════════════════════════════════════════════════════════════════════
-async releaseHold(holdId) {
+
+    async releaseHold(holdId) {
         const hold = this.activeHolds.get(holdId);
         if (!hold) return { success: false, error: 'HOLD_NOT_FOUND' };
         if (hold.released || hold.committed) return { success: false, error: 'HOLD_ALREADY_FINALIZED' };
