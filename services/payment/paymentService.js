@@ -10,6 +10,7 @@ import Payment from '../../models/Payment.js';
 import { User, Transaction } from '../../models/index.js';
 import config from '../../config/env.js';
 import { verifyHmacSha512 } from '../../utils/webhookSignature.js';
+import { getPublicBaseUrl } from '../../utils/publicUrl.js';
 import logger from '../../utils/logger.js';
 import exchangeRateService from './exchangeRate.service.js';
 import { generateId } from '../../utils/helpers.js';
@@ -134,7 +135,7 @@ class PaymentService {
                 amount: payment.amountNaira * 100,
                 reference: payment.reference,
                 currency: 'NGN',
-                callback_url: config.payment?.callbackUrl || `${config.app?.url}/webhooks/payment/callback`,
+                callback_url: config.payment?.callbackUrl || (getPublicBaseUrl() ? `${getPublicBaseUrl()}/webhooks/payment/callback` : undefined),
                 metadata: {
                     userId: payment.userId,
                     paymentId: payment.paymentId,
@@ -410,7 +411,8 @@ class PaymentService {
      * Reconcile payments that are still PENDING/PROCESSING by asking Paystack.
      * Called by cron so a missed/late webhook never needs a manual credit.
      */
-    async reconcilePendingPayments({ minAgeMs = 60 * 1000, maxAgeHours = 24, limit = 50 } = {}) {
+    
+async reconcilePendingPayments({ minAgeMs = 60 * 1000, maxAgeHours = 24, limit = 50 } = {}) {
         const now = Date.now();
         const candidates = await Payment.find({
             status: { $in: ['PENDING', 'PROCESSING'] },
@@ -503,7 +505,6 @@ class PaymentService {
     /**
      * Check payment status manually
      */
-    
     async checkPaymentStatus(reference) {
         logger.info('Manual payment status check', { reference });
 
@@ -583,3 +584,4 @@ class PaymentService {
 }
 
 export default new PaymentService();
+                   
