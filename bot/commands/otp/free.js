@@ -271,7 +271,12 @@ async handleCheckCredits(ctx) {
             return ctx.answerCbQuery('❌ Service unavailable').catch(function() {});
         }
 
-        const verificationId = ctx.session && ctx.session.pendingAdVerification ? ctx.session.pendingAdVerification : null;
+        // Session first; fall back to the user's latest open ad in the database (survives bot restarts / lost sessions)
+        let verificationId = ctx.session && ctx.session.pendingAdVerification ? ctx.session.pendingAdVerification : null;
+        if (!verificationId && freeProvider.adSystem.getLatestOpenVerification) {
+            const open = await freeProvider.adSystem.getLatestOpenVerification(userId);
+            verificationId = open ? open.verificationId : null;
+        }
 
         if (!verificationId) {
             return ctx.answerCbQuery(
@@ -285,8 +290,7 @@ async handleCheckCredits(ctx) {
         });
 
         if (claimResult.success) {
-            delete ctx.session.pendingAdVerification;
-            delete ctx.session.adStartTime;
+            if (ctx.session) { delete ctx.session.pendingAdVerification; delete ctx.session.adStartTime; }
 
             // FIX 11: After successful ad claim, re-check if user still has free requests
             // If they exhausted limit while watching ad, show exhausted screen
@@ -345,7 +349,7 @@ async handleCheckCredits(ctx) {
             );
 
         } else {
-            delete ctx.session.pendingAdVerification;
+            if (ctx.session) delete ctx.session.pendingAdVerification;
 
             await ctx.answerCbQuery(
                 '❌ ' + (claimResult.message || 'Failed to claim credits'),
@@ -825,3 +829,4 @@ async startFreePolling(ctx, userId, freeSessionId, dbSessionId) {
 };
 
 export default freeMethods;
+                                        
